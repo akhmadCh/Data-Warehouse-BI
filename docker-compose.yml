@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  localstack:
+    container_name: localstack_coffee_dwh
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,iam,logs
+      - DEBUG=1
+      - DATA_DIR=/var/lib/localstack/data
+      - LAMBDA_EXECUTOR=local
+    volumes:
+      - "./localstack_data:/var/lib/localstack"
+    networks:
+      - coffee_dwh_network
+
+  dwh-postgres:
+    container_name: dwh_postgres
+    image: postgres:13
+    environment:
+      - POSTGRES_USER=dwh_user
+      - POSTGRES_PASSWORD=dwh_password
+      - POSTGRES_DB=coffee_dwh
+    ports:
+      - "5433:5432"
+    volumes:
+      - dwh-postgres-data:/var/lib/postgresql/data
+    networks:
+      - coffee_dwh_network
+
+  airflow-postgres:
+    container_name: airflow_postgres
+    image: postgres:13
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      retries: 5
+    volumes:
+      - airflow-postgres-db:/var/lib/postgresql/data
+    networks:
+      - coffee_dwh_network
+
+  airflow-webserver:
+    image: apache/airflow:2.7.0
+    container_name: airflow_webserver
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=ap-southeast-1
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./scripts:/opt/airflow/scripts
+      - ./data:/opt/airflow/data
+    ports:
+      - "8080:8080"
+    command: >
+      bash -c "pip install apache-airflow-providers-amazon pandas sqlalchemy psycopg2-binary &&
+              airflow db upgrade &&
+              airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com || true &&
+              airflow webserver"
+    networks:
+      - coffee_dwh_network
+
+  airflow-scheduler:
+    image: apache/airflow:2.7.0
+    container_name: airflow_scheduler
+    restart: always
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-webserver:
+        condition: service_started
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=ap-southeast-1
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./scripts:/opt/airflow/scripts
+      - ./data:/opt/airflow/data
+    command: >
+      bash -c "airflow db upgrade && airflow scheduler"
+    networks:
+      - coffee_dwh_network
+
+volumes:
+  dwh-postgres-data:
+  airflow-postgres-db:
+
+networks:
+  coffee_dwh_network:
+    driver: bridge
